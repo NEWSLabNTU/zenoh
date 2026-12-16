@@ -1,6 +1,6 @@
 # Track B: Map (claim C1)
 
-**Status:** not started · **Wire change:** none · **Model:** OMG DDS-TSN
+**Status:** design decided in [interfaces.md](interfaces.md), not built · **Wire change:** none · **Model:** OMG DDS-TSN
 
 Give each deterministic key expression a stream identity that a DetNet or TSN network
 can see, with reservations created and removed by Zenoh declarations. DDS-TSN solves

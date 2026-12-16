@@ -23,16 +23,26 @@
   #text(size: 17pt, weight: "bold")[Deterministic Networking in Zenoh]\
   #text(size: 12pt)[Architecture and use cases]\
   #v(2pt)
-  #text(size: 9pt, fill: luma(100))[Branch `detnet` · companion to `design.md` · draft 2026-11-15]
+  #text(size: 9pt, fill: luma(100))[Branch `detnet` · companion to `design.md` · draft 2026-11-15, revised 2026-12-16]
 ]
 
 #v(6pt)
 
-*Summary.* Admission and path choice happen at the edge and in a per-region PCE; the
-path and scheduling state travel in each message as DetNet-style extensions; transit
-routers keep one load counter per link and no per-flow state. Rerouting a flow is
-therefore a change at its ingress router only, which is what makes bandwidth
-preemption, multi-subscriber trees and mobility cheap.
+*Summary.* One admission plugin per region admits flows by key-expression
+intersection against configured lane capacities. Ingress routers police each admitted
+flow and move it onto the deterministic lane: a dedicated link per hop for priority
+`real_time`, marked DSCP EF. Transit routers forward on Zenoh's normal trees and keep
+no per-flow state. Nothing changes on the wire. Interfaces: `interfaces.md`.
+
+#block(fill: luma(245), inset: 6pt, radius: 3pt, width: 100%)[
+  #text(size: 9pt)[*Revision note (2026-12-16).* The first draft used a path
+  computation element (PCE) that stamped explicit paths and trees into each message.
+  Gate G3 found that capacity-aware routing gains only 2–5 points of admission over
+  Zenoh's own trees, so explicit paths, BIER-TE trees and the message extensions are
+  parked as track E. In use cases 1–5 below, "admission plugin" replaces the admission plugin;
+  steps that reroute a flow or stamp a path or bitstring need track E. Without it,
+  the plugin's levers are admit, reject and preempt on Zenoh's trees.]
+]
 
 = Architecture
 
@@ -43,24 +53,24 @@ preemption, multi-subscriber trees and mobility cheap.
     node-corner-radius: 3pt,
     node(enclose: ((1, -1), (3, 1)), fill: luma(248), stroke: (paint: luma(200), dash: "dotted"), snap: -1, name: <region>),
     box-node((0, 1), [*Publisher*\ #text(size: 8pt)[declares contract]], <pub>),
-    box-node((1, 1), [*Ingress edge*\ #text(size: 8pt)[admit · police · stamp]], <ing>, fill: accent.lighten(85%), stroke: accent),
-    box-node((2, 1), [*Transit*\ #text(size: 8pt)[forward by header\ 1 counter / link]], <tr>),
-    box-node((3, 1), [*Egress edge*\ #text(size: 8pt)[replicate · eliminate]], <eg>),
+    box-node((1, 1), [*Ingress router*\ #text(size: 8pt)[police · lane mapping]], <ing>, fill: accent.lighten(85%), stroke: accent),
+    box-node((2, 1), [*Transit*\ #text(size: 8pt)[Zenoh trees\ lane link · DSCP EF]], <tr>),
+    box-node((3, 1), [*Egress router*\ #text(size: 8pt)[deliver to subscribers]], <eg>),
     box-node((4, 0.4), [*Subscriber 1*], <s1>),
     box-node((4, 1.6), [*Subscriber 2*], <s2>),
-    box-node((2, -0.6), [*PCE* (zenohd plugin)\ #text(size: 8pt)[topology · reservations\ CSPF · preemption]], <pce>, fill: luma(240)),
+    box-node((2, -0.6), [*Admission plugin* (zenohd)\ #text(size: 8pt)[contracts · capacities\ admit · preempt]], <pce>, fill: luma(240)),
     edge(<pub>, <ing>, "-|>", stroke: 1.4pt),
-    edge(<ing>, <tr>, "-|>", stroke: 1.4pt, [data + ext], label-side: right),
+    edge(<ing>, <tr>, "-|>", stroke: 1.4pt, [lane], label-side: right),
     edge(<tr>, <eg>, "-|>", stroke: 1.4pt),
     edge(<eg>, <s1>, "-|>", stroke: 1.4pt),
     edge(<eg>, <s2>, "-|>", stroke: 1.4pt),
-    edge(<ing>, <pce>, "<|-|>", stroke: ctrl, [admit / path], label-side: left, bend: 20deg),
-    edge(<tr>, <pce>, "-|>", stroke: ctrl, [usage bands], label-side: right),
-    edge(<eg>, <pce>, "-|>", stroke: ctrl, [subscriber set], label-side: right, bend: -20deg),
-    edge(<pub>, <pce>, "-|>", stroke: ctrl, [contract token], label-side: left, bend: 30deg),
+    edge(<pce>, <ing>, "-|>", stroke: ctrl, [policing rules], label-side: left, bend: -20deg),
+    edge(<tr>, <pce>, "-|>", stroke: ctrl, [topology · next hops], label-side: right),
+    edge(<eg>, <pce>, "-|>", stroke: ctrl, [receive contracts], label-side: right, bend: -20deg),
+    edge(<pub>, <pce>, "<|-|>", stroke: ctrl, [flow contract · status], label-side: left, bend: 30deg),
   ),
   caption: [Roles in one Zenoh region. Solid: data path. Dashed: control. Only the
-  ingress edge and the PCE hold per-flow state.],
+  ingress router and the admission plugin hold per-flow state.],
 )
 
 == Roles
@@ -69,11 +79,12 @@ preemption, multi-subscriber trees and mobility cheap.
   columns: (auto, 1fr, auto),
   stroke: 0.4pt + luma(200),
   table.header([*Role*], [*Does*], [*Per-flow state*]),
-  [Publisher], [Declares an RFC 9016 contract (rate, burst, max packet, deadline, loss, setup/hold priority) as a liveliness token. Adapts encoder bitrate.], [own flows],
-  [Ingress edge], [Asks the PCE to admit; polices with a token bucket; stamps path (segment list or BIER-TE bitstring), C-SCORE tag and PREOF sequence number.], [yes, its own flows],
-  [Transit], [Forwards by header; schedules by tag; counts bytes per link; floods a usage band only when it crosses a threshold.], [*none*],
-  [Egress edge], [Replicates to local subscribers; eliminates duplicates (PREOF).], [sequence window per replicated flow],
-  [PCE], [Holds topology, capacities and reservations for its region; computes paths and trees; chooses preemption victims.], [reservation table],
+  [Publisher], [Declares an RFC 9016 flow contract (`@detnet/pub/...` token plus queryable); waits for admission status; adapts encoder bitrate.], [own flows],
+  [Subscriber], [Declares a receive contract (`@detnet/recv/...`): selector and budget, separate from its subscription.], [own contracts],
+  [Ingress router], [Polices each admitted key expression (rate, size) and moves it to priority `real_time`, which rides the lane link; demotes unadmitted `real_time` traffic.], [yes, its own flows],
+  [Transit], [Forwards on Zenoh's trees; lane link per hop with DSCP EF.], [*none*],
+  [Egress router], [Delivers to local subscribers.], [*none*],
+  [Admission plugin], [One per region. Reads contracts, topology and next hops from the admin space; admits pairs against configured lane capacities; chooses preemption victims; writes policing rules.], [reservation table (soft)],
 )
 
 == Timescales
@@ -82,14 +93,14 @@ preemption, multi-subscriber trees and mobility cheap.
   columns: (auto, 1fr, auto),
   stroke: 0.4pt + luma(200),
   table.header([*Timescale*], [*Mechanism*], [*State holder*]),
-  [minutes], [Capacity and usage bands flooded in link-state; trunks resized], [link-state, PCE],
-  [seconds], [Admission, preemption, handover re-admission], [PCE, ingress edge],
+  [minutes], [Lane capacities and shared-risk groups (configured); guard bands resized], [admission plugin],
+  [seconds], [Admission per contract event, preemption, handover re-admission], [admission plugin, ingress router],
   [milliseconds], [Policing, scheduling, congestion control, SVC layer dropping], [ingress, endpoints],
 )
 
-== Message extensions
+== Message extensions (parked, track E)
 
-All extensions are non-mandatory: a router that does not understand them ignores them
+None of these are used by the current design. All are non-mandatory: a router that does not understand them ignores them
 and falls back to declaration-driven Zenoh routing.
 
 #table(
@@ -153,16 +164,16 @@ Another flow already holds 20 Mb/s of R1–R3.
 
 *Sequence*
 
-+ Publisher declares F's contract token; ingress E1 asks the PCE for admission.
-+ PCE runs CSPF on free capacity (RFC 9320 latency check per candidate path). No
++ Publisher declares F's contract token; ingress E1 asks the admission plugin for admission.
++ Admission plugin runs CSPF on free capacity (RFC 9320 latency check per candidate path). No
   feasible path: R2–E2 has 20 free, R1–R3–E2 has 30 free.
-+ PCE runs preemption selection (RFC 4829 style): only flows whose holding priority is
++ Admission plugin runs preemption selection (RFC 4829 style): only flows whose holding priority is
   strictly lower than F's setup priority; prefer the fewest flows and the least
   bandwidth freed beyond need. Candidate: V on R2–E2.
-+ *Make-before-break for the victim.* PCE computes a path for V first:
++ *Make-before-break for the victim.* the admission plugin computes a path for V first:
   E3–R2–R1–R3–E2 (R1–R3 has 30 free). It sends V's ingress E3 the new segment list
   `[R1, R3, E2]` and moves V's reservation. E3 confirms after it starts stamping.
-+ Only then does the PCE commit F on E1–R1–R2–E2 and return the path to E1, which
++ Only then does the admission plugin commit F on E1–R1–R2–E2 and return the path to E1, which
   starts policing and forwarding F.
 + If V had no alternative path: V is degraded to its declared minimum rate (drop SVC
   layers) or demoted to best-effort with `qos_overwrite`, and its publisher is told
@@ -222,11 +233,11 @@ which is topology, not flows.
 *Sequence when a subscriber joins*
 
 + S3 declares its subscription as usual; the egress side reports the new subscriber
-  to the PCE (the PCE already sees declarations through the admin space).
-+ PCE extends the tree with the cheapest feasible branch (per-subscriber CSPF, merged
+  to the admission plugin (the admission plugin already sees declarations through the admin space).
++ Admission plugin extends the tree with the cheapest feasible branch (per-subscriber CSPF, merged
   into the existing tree; a Steiner heuristic, not optimal) and checks S3's RFC 9320
   bound on its own root-to-leaf path.
-+ PCE reserves only the new edges (R3–S3) and sends E1 the new bitstring.
++ Admission plugin reserves only the new edges (R3–S3) and sends E1 the new bitstring.
 + If no feasible branch exists, S3 is served best-effort by normal Zenoh routing and is
   told so; the deterministic tree is unchanged.
 
@@ -270,29 +281,29 @@ region, which keeps headers short and matches the hierarchical-routing work upst
 
 - *Default is plain Zenoh.* A flow whose admitted path equals the shortest path
   carries no path extension; routers forward as today.
-- *Loose segments.* When the PCE's path differs, the ingress stamps only the waypoints
+- *Loose segments.* When the admission plugin's path differs, the ingress stamps only the waypoints
   (`[R3, E2]`): between waypoints each router uses its normal shortest path, as in SR
   with node segments. Strict hop lists are used only where shortest paths between
   waypoints would cross the overloaded link (use case 1's victim path).
 - *What transit keeps.* One byte counter per outgoing link and its current band. No
   table of flows, no reservation per flow, nothing to time out or clean up when a flow
   ends.
-- *Where per-flow state lives.* The PCE (reservations), the ingress edge (policer,
+- *Where per-flow state lives.* The admission plugin (reservations), the ingress edge (policer,
   path to stamp) and the publisher (contract token). When a flow ends, its liveliness
   token disappears and both release it.
 - *Safety without transit state.* Admission keeps the sum of reservations under
   capacity; the ingress policer keeps each flow inside its contract; transit counters
-  catch what the PCE cannot see (unmanaged traffic, hidden shared bottlenecks) and raise
+  catch what the admission plugin cannot see (unmanaged traffic, hidden shared bottlenecks) and raise
   the band, which feeds back into admission.
 
 #table(
   columns: (auto, 1fr, 1fr),
   stroke: 0.4pt + luma(200),
-  table.header([], [*RSVP-TE style*], [*This design (SR / BIER-TE style)*]),
+  table.header([], [*RSVP-TE style*], [*Track E (SR / BIER-TE style)*]),
   [Transit state], [per tunnel, refreshed], [per link counter only],
   [Reroute], [signal every hop of old and new path], [update one ingress],
-  [Failure of a transit router], [state must be rebuilt], [nothing to rebuild; PCE recomputes paths],
-  [Cost], [—], [bigger headers; PCE must know capacity],
+  [Failure of a transit router], [state must be rebuilt], [nothing to rebuild; plugin recomputes paths],
+  [Cost], [—], [bigger headers; plugin must know capacity],
 )
 
 #pagebreak()
@@ -327,18 +338,18 @@ region, which keeps headers short and matches the hierarchical-routing work upst
 + *Detect.* The publisher's link layer or signal strength predicts a handover; the
   publisher opens (or already holds) a session through the second access.
 + *Re-admit first.* The contract token is re-announced on the new session; the new
-  ingress E3 asks the PCE to admit F from E3. Only the access hop and the path from
+  ingress E3 asks the admission plugin to admit F from E3. Only the access hop and the path from
   E3 change; the rest of the tree is reused.
 + *Overlap.* The publisher sends both copies with the same PREOF sequence number; E2
   eliminates duplicates, so the subscriber sees no gap and no duplicate.
 + *Release.* When the old access is gone or idle for a hold-down time, E1 drops its
-  policer and the PCE releases the reservation on the old access path.
+  policer and the admission plugin releases the reservation on the old access path.
 + *Session continuity.* QUIC connection migration (quinn) keeps the Zenoh session over
   an IP change, so the contract token does not flap when only the address changes.
 
 == Subscriber moves
 
-The egress side reports the new attachment; the PCE adds the new leaf before removing
+The egress side reports the new attachment; the admission plugin adds the new leaf before removing
 the old one (both bits set during the overlap) and sends the ingress the new
 bitstring. The publisher and the rest of the tree are not affected.
 
@@ -356,7 +367,7 @@ a *minimum* and a *target* rate:
 
 == Why mobility stays local
 
-Handovers happen every few seconds or minutes per device. Each one touches the PCE and
+Handovers happen every few seconds or minutes per device. Each one touches the admission plugin and
 one or two ingress edges, never transit routers, and changes link-state only if a band
 is crossed. Global flooding stays on the minutes timescale.
 
@@ -387,7 +398,7 @@ assumptions.
   [Subscriber fan-in], [The operations centre's access link carries the sum of 200 streams: 400 Mb/s of base layers alone], [subscriber budget],
   [Heterogeneous subscribers], [A nearby peer on Wi-Fi and the recorder in the cloud need different rates], [layers as flows],
   [Hairpinning], [A nearby subscriber on the same edge would receive the stream through the anchor], [local breakout],
-  [PCE load], [Every event going through one PCE], [edge-local admission],
+  [Plugin load], [Every event going through one admission plugin], [edge-local admission],
 )
 
 == Anchored trees: separate mobility from fan-out
@@ -431,7 +442,7 @@ assumptions.
   is admitted for one unicast path and the anchor's tree is untouched. 3 handovers/s
   become 3 unicast admissions/s, not 3 tree recomputations.
 - *Anchor relocation.* If a publisher moves far from its anchor and the stretch passes a
-  threshold, the PCE builds a tree at a closer anchor, runs both with PREOF during the
+  threshold, the admission plugin builds a tree at a closer anchor, runs both with PREOF during the
   overlap, then removes the old one, like PIM's switch from the shared tree to a
   shortest-path tree.
 - *Local breakout.* The ingress edge already holds the publisher's flow state, so it
@@ -449,7 +460,7 @@ refusing a new one.
 - Each edge keeps a guard band G of its uplink and edge-to-anchor capacity. New streams
   are admitted only while reservations stay below C − G; handovers may use all of C.
 - G is sized from the expected handover rate into that edge and the per-stream base
-  rate; the PCE resizes it on the minutes timescale from observed mobility.
+  rate; the admission plugin resizes it on the minutes timescale from observed mobility.
 - *Predicted handover.* When a publisher's signal to its edge degrades, the neighbour
   edge makes a soft, time-limited reservation for it, so the re-admission at handover
   cannot fail for lack of capacity.
@@ -491,7 +502,7 @@ own access link becomes the bottleneck.
   path and the subscriber's budget both have room; the subscriber's access link is
   checked like any other link.
 - *Changing what is watched.* When an operator opens a stream, the operations centre
-  adds that stream's enhancement layers to its receive contract and the PCE adds
+  adds that stream's enhancement layers to its receive contract and the admission plugin adds
   branches for those layers only.
 
 == Who handles which event
@@ -500,15 +511,15 @@ own access link becomes the bottleneck.
   columns: (auto, auto, auto, 1fr),
   stroke: 0.4pt + luma(200),
   table.header([*Event*], [*Rate*], [*Handled by*], [*Work*]),
-  [Handover], [≈3/s], [new edge, PCE], [one edge-to-anchor admission against the guard band; no tree change],
-  [Layer up/down at a subscriber], [≈1/s], [PCE], [add or remove one branch of one layer tree],
-  [New stream], [rare], [PCE], [pick an anchor, build trees for subscribed layers],
-  [Anchor relocation], [rare], [PCE], [new tree in parallel, PREOF overlap, remove old],
-  [Uplink fluctuation], [continuous], [publisher, edge], [drop enhancement layers; no PCE work],
-  [Guard band resize], [minutes], [PCE], [from observed handover rates per edge],
+  [Handover], [≈3/s], [new edge, plugin], [one edge-to-anchor admission against the guard band; no tree change],
+  [Layer up/down at a subscriber], [≈1/s], [plugin], [add or remove one branch of one layer tree],
+  [New stream], [rare], [plugin], [pick an anchor, build trees for subscribed layers],
+  [Anchor relocation], [rare], [plugin], [new tree in parallel, PREOF overlap, remove old],
+  [Uplink fluctuation], [continuous], [publisher, edge], [drop enhancement layers; no plugin work],
+  [Guard band resize], [minutes], [plugin], [from observed handover rates per edge],
 )
 
-At these rates (assumed, not measured) one PCE per region is enough; a region gateway
+At these rates (assumed, not measured) one admission plugin per region is enough; a region gateway
 forwards only inter-region tree changes.
 
 = What is new
@@ -533,21 +544,20 @@ underlay/5G QoS is not enough.
 
 = Open questions
 
-- *Anchor placement:* one anchor per publisher chosen by load, or a fixed anchor per
+Contracts, receive contracts, plugin placement, capacity source and policing are
+decided in `interfaces.md`. Still open:
+
+- *Anchor placement* (only if mobility, C3, is kept): one anchor per publisher chosen by load, or a fixed anchor per
   edge group? How large a stretch triggers relocation?
 - *Guard band sizing:* from which mobility model, and per edge or per edge pair?
-- *Receive contracts:* how a subscriber with a wildcard key expression names the
-  streams it wants deterministic service for, without a wire change.
-- *PCE placement:* one per region, with gateways asking the next region's PCE, or one
-  per deployment for the many-to-one cloud-upload case?
-- *Tree encoding:* BIER-TE bitstring vs per-subscriber segment lists for small fan-out
-  (2–3 subscribers), where a list may be shorter than a bitstring.
-- *Victim notification:* contract-token status in the admin space vs a dedicated
-  control message to the victim's ingress.
+- *Victim notification:* status `preempted` on `@detnet/status/...`; how much warning
+  the victim gets before its policing rule is removed.
 - *Handover prediction:* who triggers re-admission — the publisher, its ingress, or the
-  PCE seeing the second access?
-- *Hidden shared bottlenecks:* two overlay links over the same physical link; how the
-  PCE learns shared-risk groups.
+  plugin seeing the second access?
+- *Hidden shared bottlenecks:* shared-risk groups are configured; detecting
+  unconfigured ones from measured lane statistics is open.
+- *Peer regions:* peers deliver one copy per subscribing face; whether to address this
+  (relaying or multicast inside a peer region) or document it as a limit.
 
 = References
 

@@ -133,21 +133,29 @@ Roles:
 - **Transit routers** forward on Zenoh's normal trees; one load counter per link.
 
 Diagrams and use cases (preemption, multiple subscribers, mobility, many mobile
-publishers): [architecture.typ](architecture.typ).
+publishers): [architecture.typ](architecture.typ). Interfaces:
+[interfaces.md](interfaces.md).
 
 ## Risks and open questions
 
-- **Scheduler jitter:** does the tail come from queueing or from host and runtime
-  noise? Decides the firm tier (gate G1). No tail-latency data for Zenoh exists yet.
+Settled: wildcard admission (gate G2 passes in narrowed form), overlapping
+reservations (charge per publisher–subscriber pair), explicit paths (gate G3 not
+triggered, track E parked). Interfaces for contracts, lane mapping, plugin placement,
+capacities and policing: [interfaces.md](interfaces.md).
+
+- **Scheduler jitter (G1):** first A1 runs show the tail under load is queueing below
+  Zenoh, removed by the deterministic lane; the quiet-host rerun decides.
 - **Relative-only latency results:** the containerlab testbed shares 4 cores among all
   routers; absolute bounds need dedicated cores or a real-time kernel.
-- **Wildcard admission benefit:** first simulator results (70% of eligible pairs
-  admitted safely vs 3% with exact identifiers) come from a synthetic mix; gate G2
-  checks other mixes and topologies.
-- **Overlapping envelopes:** no charging rule yet for reservations whose key
-  expressions overlap without inclusion.
-- **Hidden shared bottlenecks:** overlay links over the same physical link do not add
-  up in capacity.
+- **Signalling cost:** C2 now rests on in-network expansion being cheaper or faster
+  than an application refreshing exact reservations; not yet measured.
+- **Policing granularity:** existing interceptors cap rate and size per key expression
+  but allow no bursts, and are fixed at router start until interceptors can be rebuilt
+  at runtime (first upstream PR).
+- **Hidden shared bottlenecks:** shared-risk groups are configured; unconfigured ones
+  go undetected.
+- **Peer regions:** peers deliver one copy per subscriber face, which costs more
+  admission than routing does in the simulator.
 - **Draft churn:** C-SCORE and TCQF are drafts; pin draft versions if used.
 
 ## References

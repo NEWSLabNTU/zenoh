@@ -12,6 +12,7 @@ Base: upstream `eclipse-zenoh/zenoh` `main` at `b180cc6e2` (1.10.2 + 10 commits)
 | --- | --- |
 | [roadmap.md](roadmap.md) | Tracks, gates and order of work (current plan) |
 | [design.md](design.md) | Goals, principles, standards map, Zenoh baseline, architecture, risks |
+| [interfaces.md](interfaces.md) | Design note: contracts and status keys, receive contracts, lane mapping, plugin placement, capacities, policing |
 | [track-a-measure.md](track-a-measure.md) | Track A (C4): containerlab testbed, tail latency, gate G1 |
 | [track-b-map.md](track-b-map.md) | Track B (C1): flow and receive contracts, key expression → stream mapping, PRs |
 | [track-c-admit.md](track-c-admit.md) | Track C (C2): admission model, simulator, plugin, gate G2 |
